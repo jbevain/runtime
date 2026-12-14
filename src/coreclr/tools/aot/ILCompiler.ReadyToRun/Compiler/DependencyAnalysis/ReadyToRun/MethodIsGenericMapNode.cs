@@ -6,6 +6,7 @@ using System;
 using Internal.Text;
 using System.Diagnostics;
 using System.Reflection.Metadata;
+using System.Reflection.Metadata.Ecma335;
 using Internal.TypeSystem.Ecma;
 
 namespace ILCompiler.DependencyAnalysis.ReadyToRun
@@ -38,29 +39,24 @@ namespace ILCompiler.DependencyAnalysis.ReadyToRun
             ObjectDataBuilder builder = new ObjectDataBuilder(factory, relocsOnly);
             builder.AddSymbol(this);
 
-            builder.EmitInt(_metadata.MethodDefinitions.Count);
+            int methodCount = _metadata.MethodDefinitions.Count;
+            builder.EmitInt(methodCount);
 
-            int usedBits = 0;
-            byte curByte = 0;
+            // One bit per method, most significant bit first, indexed by MethodDef row id as the runtime reads it.
+            // MethodDefinitions isn't necessarily in row id order: with a MethodPtr table (uncompressed metadata),
+            // it enumerates the methods in MethodPtr order.
+            byte[] bits = new byte[(methodCount + 7) / 8];
             foreach (var methodDefinitionHandle in _metadata.MethodDefinitions)
             {
                 var methodDefinition = _metadata.GetMethodDefinition(methodDefinitionHandle);
-                bool isGeneric = methodDefinition.GetGenericParameters().Count > 0;
-                curByte |= isGeneric ? (byte)1 : (byte)0;
-                usedBits++;
-                if (usedBits == 8)
+                if (methodDefinition.GetGenericParameters().Count > 0)
                 {
-                    builder.EmitByte(curByte);
-                    usedBits = 0;
-                    curByte = 0;
-                }
-                else
-                {
-                    curByte <<= 1;
+                    int index = MetadataTokens.GetRowNumber(methodDefinitionHandle) - 1;
+                    bits[index >> 3] |= (byte)(0x80 >> (index & 7));
                 }
             }
-            if (usedBits != 0)
-                builder.EmitByte((byte)(curByte << (7 - usedBits)));
+
+            builder.EmitBytes(bits);
 
             return builder.ToObjectData();
         }
